@@ -9,6 +9,10 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.7 }
-      - run: gradle assembleDebug
+      - run: |
+          F=$(find . -name settings.gradle.kts | head -1)
+          if [ -z "$F" ]; then echo "BRAK PLIKOW PROJEKTU W REPOZYTORIUM"; ls -R | head -30; exit 1; fi
+          cd "$(dirname "$F")"
+          gradle assembleDebug
       - uses: actions/upload-artifact@v4
-        with: { name: Jarvis-apk, path: app/build/outputs/apk/debug/app-debug.apk }
+        with: { name: Jarvis-apk, path: "**/app-debug.apk" }
