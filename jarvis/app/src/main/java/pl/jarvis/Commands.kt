@@ -65,23 +65,23 @@ object Commands {
         return "Pogoda: " + c.inputStream.bufferedReader().readText().trim()
     }
 
-    private const val MODEL = "gpt-4o-mini"
+    private const val MODEL = "gemini-2.5-flash"
 
     private fun claude(ctx: Context, q: String): String {
         val key = ctx.getSharedPreferences("j", 0).getString("key", "") ?: ""
-        if (key.isBlank()) return "Żeby ze mną rozmawiać, wklej klucz API OpenAI w ustawieniach."
+        if (key.isBlank()) return "Żeby ze mną rozmawiać, wklej klucz API Gemini w ustawieniach."
         val body = JSONObject().put("model", MODEL).put("max_tokens", 300)
             .put("messages", JSONArray()
                 .put(JSONObject().put("role", "system").put("content", "Jesteś Jarvisem, osobistym asystentem w stylu Jarvisa z Avengersów. Odpowiadaj po polsku, krótko (1-3 zdania), bez markdownu."))
                 .put(JSONObject().put("role", "user").put("content", q)))
-        val c = URL("https://api.openai.com/v1/chat/completions").openConnection() as HttpURLConnection
+        val c = URL("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions").openConnection() as HttpURLConnection
         c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 30000
         c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("Authorization", "Bearer " + key.trim())
         c.outputStream.use { it.write(body.toString().toByteArray()) }
         val code = c.responseCode
         val txt = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().readText()
         if (code == 401) return "Klucz API jest niepoprawny. Sprawdź go w ustawieniach."
-        if (code == 429) return "Brak środków lub limit na koncie OpenAI. Sprawdź Billing."
+        if (code == 429) return "Przekroczony darmowy limit Gemini. Odczekaj chwilę i spróbuj ponownie."
         if (code !in 200..299) return "Błąd połączenia z AI ($code)."
         return JSONObject(txt).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content").trim()
     }
