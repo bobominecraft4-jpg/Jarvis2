@@ -1,0 +1,43 @@
+<!DOCTYPE html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:radial-gradient(ellipse at top,#0b3550,#04101c 60%);color:#dff6ff;font-family:system-ui,sans-serif;display:flex;flex-direction:column}
+.top{padding:14px;font-weight:700;color:#19d3ff;letter-spacing:.1em}
+.card{border:1px solid rgba(25,211,255,.45);background:rgba(10,40,60,.55);border-radius:20px}
+#stat{margin:4px 12px;padding:10px 12px;display:flex;gap:12px;align-items:center}
+.ring{width:46px;height:46px;border-radius:50%;border:3px solid #19d3ff;border-top-color:transparent;box-shadow:0 0 12px #19d3ff;animation:sp 3s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.view{display:none;flex:1;overflow-y:auto;padding:10px 12px;flex-direction:column;gap:10px}.view.on{display:flex}
+.b{max-width:88%;padding:10px 14px;border-radius:16px;white-space:pre-wrap;border:1px solid rgba(25,211,255,.45);background:rgba(10,40,60,.55)}.me{align-self:flex-end;background:rgba(25,211,255,.18)}
+#bar{display:flex;gap:8px;margin:6px 12px;padding:8px}#txt{flex:1;border:0;background:none;color:#dff6ff;font-size:16px;outline:none;padding:8px}
+button{border:1px solid rgba(25,211,255,.45);background:rgba(10,40,60,.55);color:#dff6ff;border-radius:14px;padding:11px 14px;font:inherit}
+.acc{background:#19d3ff;color:#001018;border:0}.set{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px;flex-wrap:wrap}
+input.k{width:100%;border:1px solid rgba(25,211,255,.45);background:none;color:#dff6ff;border-radius:12px;padding:10px;font-size:15px}
+nav{display:flex;justify-content:space-around;padding:8px;border-top:1px solid rgba(25,211,255,.45)}nav button{border:0;background:none;color:#7fa3b8}nav .on{color:#19d3ff}
+small{color:#7fa3b8}
+</style></head><body>
+<div class="top">🤖 JARVIS AI</div>
+<div id="stat" class="card"><div class="ring"></div><div><b>JARVIS</b><br><small id="st">Gotowy</small></div></div>
+<div class="view on" id="v-chat"><div id="log" style="display:flex;flex-direction:column;gap:10px"><div class="b">Dzień dobry. Napisz do mnie albo włącz słuchanie w tle w zakładce System.</div></div></div>
+<div class="view" id="v-sys">
+<div class="card set"><span>🎧 Słuchaj w tle („Jarvis…”)</span><button id="bg">Włącz</button></div>
+<div class="card set"><span>🔊 Głos Jarvisa</span><button id="vo"></button></div>
+<div class="card set"><span>🔒 Blokada telefonu: włącz usługę „Jarvis” w dostępności</span><button onclick="Jarvis.openAccessibility()">Otwórz</button></div>
+<div class="card set"><span>📷 Aparat z tła: pozwól na wyświetlanie nad innymi</span><button onclick="Jarvis.openOverlay()">Otwórz</button></div>
+<div class="card set"><span>🔑 Klucz API Anthropic (do rozmów)</span><input class="k" id="key" type="password" placeholder="sk-ant-…"><button class="acc" id="sk">Zapisz</button></div>
+<small>Polecenia: „Jarvis włącz latarkę”, „Jarvis wyłącz latarkę”, „Jarvis jaka jest pogoda”, „Jarvis włącz aparat”, „Jarvis zablokuj telefon”. Reszta idzie do AI.</small>
+</div>
+<div id="bar" class="card"><input id="txt" placeholder="Napisz pytanie do JARVIS…"><button class="acc" id="go">➤</button></div>
+<nav id="nav"><button class="on" data-v="chat">💬<br>Czat</button><button data-v="sys">⚙️<br>System</button></nav>
+<script>
+const $=s=>document.querySelector(s);let bg=false;
+function bub(t,me){const d=document.createElement("div");d.className="b"+(me?" me":"");d.textContent=t;$("#log").appendChild(d);d.scrollIntoView();return d}
+function send(){const q=$("#txt").value.trim();if(!q)return;$("#txt").value="";bub(q,true);$("#st").textContent="Myślę…";Jarvis.ask(q)}
+function onReply(t){$("#st").textContent="Gotowy";bub(t)}
+$("#go").onclick=send;$("#txt").onkeydown=e=>{if(e.key==="Enter")send()};
+$("#bg").onclick=()=>{bg=!bg;Jarvis.listenBg(bg);$("#bg").textContent=bg?"Wyłącz":"Włącz";$("#st").textContent=bg?"Słucham w tle…":"Gotowy"};
+function rv(){$("#vo").textContent=Jarvis.getVoice()?"Włączony":"Wyłączony"}rv();
+$("#vo").onclick=()=>{Jarvis.setVoice(!Jarvis.getVoice());rv()};
+$("#sk").onclick=()=>{Jarvis.setKey($("#key").value);$("#key").value="";bub("Klucz zapisany.")};
+$("#nav").onclick=e=>{const b=e.target.closest("button");if(!b)return;document.querySelectorAll("#nav button").forEach(x=>x.classList.toggle("on",x===b));document.querySelectorAll(".view").forEach(v=>v.classList.toggle("on",v.id==="v-"+b.dataset.v));$("#bar").style.display=b.dataset.v==="chat"?"flex":"none"};
+</script></body></html>
