@@ -16,14 +16,29 @@ object Commands {
     private var tts: TextToSpeech? = null
     private var ready = false
 
-    fun speak(ctx: Context, text: String) {
-        if (!ctx.getSharedPreferences("j", 0).getBoolean("voice", true)) return
+    private var cb: (() -> Unit)? = null
+    private var pending: Pair<String, (() -> Unit)?>? = null
+
+    private fun say(text: String, done: (() -> Unit)?) { cb = done; tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "j") }
+
+    fun speak(ctx: Context, text: String, done: (() -> Unit)? = null) {
+        if (!ctx.getSharedPreferences("j", 0).getBoolean("voice", true)) { done?.invoke(); return }
         if (tts == null) {
+            pending = Pair(text, done)
             tts = TextToSpeech(ctx.applicationContext) { s ->
                 ready = s == TextToSpeech.SUCCESS
-                if (ready) { tts?.language = Locale("pl", "PL"); tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "j") }
+                val p = pending; pending = null
+                if (ready) {
+                    tts?.language = Locale("pl", "PL")
+                    tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                        override fun onStart(id: String?) {}
+                        override fun onDone(id: String?) { val c = cb; cb = null; c?.invoke() }
+                        @Deprecated("x") override fun onError(id: String?) { val c = cb; cb = null; c?.invoke() }
+                    })
+                    if (p != null) say(p.first, p.second)
+                } else p?.second?.invoke()
             }
-        } else if (ready) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "j")
+        } else if (ready) say(text, done) else done?.invoke()
     }
 
     /** Wykonuje polecenie (po słowie "Jarvis") i zwraca odpowiedź do wyświetlenia/odczytania. Wywołuj w wątku w tle. */
@@ -31,6 +46,16 @@ object Commands {
         val t = raw.lowercase(Locale("pl", "PL"))
         return try {
             when {
+                "zapomnij wszystko" in t -> { ctx.getSharedPreferences("j", 0).edit().remove("rules").remove("greet").apply(); "Wszystko zapomniałem." }
+                "witaj mnie" in t || "wita mnie" in t || "zwracaj się do mnie" in t || "zwracaj sie do mnie" in t -> {
+                    val g = (Regex("mnie", RegexOption.IGNORE_CASE).split(raw, 2).getOrNull(1) ?: "").trim().trim(':', ',', '.', ' ')
+                    if (g.isBlank()) "Podaj, jak mam Cię witać." else { ctx.getSharedPreferences("j", 0).edit().putString("greet", g).apply(); "Dobrze. Będę mówić: $g" }
+                }
+                "co pamiętasz" in t -> (ctx.getSharedPreferences("j", 0).getString("rules", "") ?: "").ifBlank { "Na razie nic nie zapamiętałem." }
+                "zapamiętaj" in t || "zapamietaj" in t -> {
+                    val r = (Regex("zapami[ęe]taj", RegexOption.IGNORE_CASE).split(raw, 2).getOrNull(1) ?: "").trim().trim(':', ',', '.', ' ')
+                    if (r.isBlank()) "Co mam zapamiętać?" else { val sp = ctx.getSharedPreferences("j", 0); sp.edit().putString("rules", ((sp.getString("rules", "") ?: "") + "\n" + r).trim()).apply(); "Zapamiętałem." }
+                }
                 "latark" in t -> torch(ctx, !("wyłącz" in t || "wylacz" in t || "zgaś" in t))
                 "aparat" in t || "zdjęci" in t -> camera(ctx)
                 "zablok" in t || "wyłącz telefon" in t || "ekran blokady" in t -> lock()
@@ -65,24 +90,34 @@ object Commands {
         return "Pogoda: " + c.inputStream.bufferedReader().readText().trim()
     }
 
-    private const val MODEL = "gemini-2.5-flash"
+    private val MODELS = listOf("gemini-flash-latest", "gemini-3.6-flash", "gemini-3.5-flash-lite")
 
     private fun claude(ctx: Context, q: String): String {
         val key = ctx.getSharedPreferences("j", 0).getString("key", "") ?: ""
         if (key.isBlank()) return "Żeby ze mną rozmawiać, wklej klucz API Gemini w ustawieniach."
-        val body = JSONObject().put("model", MODEL).put("max_tokens", 300)
-            .put("messages", JSONArray()
-                .put(JSONObject().put("role", "system").put("content", "Jesteś Jarvisem, osobistym asystentem w stylu Jarvisa z Avengersów. Odpowiadaj po polsku, krótko (1-3 zdania), bez markdownu."))
-                .put(JSONObject().put("role", "user").put("content", q)))
-        val c = URL("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions").openConnection() as HttpURLConnection
-        c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 30000
-        c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("Authorization", "Bearer " + key.trim())
-        c.outputStream.use { it.write(body.toString().toByteArray()) }
-        val code = c.responseCode
-        val txt = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().readText()
-        if (code == 401) return "Klucz API jest niepoprawny. Sprawdź go w ustawieniach."
+        val rules = (ctx.getSharedPreferences("j", 0).getString("rules", "") ?: "").replace("\n", "; ")
+        val sys = "Jesteś Jarvisem, osobistym asystentem w stylu Jarvisa z Avengersów. Odpowiadaj po polsku, krótko (1-3 zdania), bez markdownu." + (if (rules.isBlank()) "" else " Zasady od użytkownika, stosuj je zawsze: $rules")
+        val body = JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", q)))))
+            .put("generationConfig", JSONObject().put("maxOutputTokens", 1000))
+        var code = 0
+        var txt = ""
+        for (m in MODELS) {
+            val c = URL("https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent").openConnection() as HttpURLConnection
+            c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 40000
+            c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("x-goog-api-key", key.trim())
+            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            code = c.responseCode
+            txt = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().readText()
+            if (code != 404) break
+        }
+        if (code == 400 || code == 401 || code == 403) return "Klucz API jest niepoprawny ($code). Sprawdź go w ustawieniach."
         if (code == 429) return "Przekroczony darmowy limit Gemini. Odczekaj chwilę i spróbuj ponownie."
         if (code !in 200..299) return "Błąd połączenia z AI ($code)."
-        return JSONObject(txt).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content").trim()
+        val parts = JSONObject(txt).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text"))
+        return sb.toString().trim()
     }
 }
