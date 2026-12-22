@@ -2,6 +2,7 @@ package pl.jarvis
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.provider.MediaStore
@@ -44,6 +45,8 @@ object Commands {
     /** Wykonuje polecenie (po słowie "Jarvis") i zwraca odpowiedź do wyświetlenia/odczytania. Wywołuj w wątku w tle. */
     fun handle(ctx: Context, raw: String): String {
         val t = raw.lowercase(Locale("pl", "PL"))
+        val custom = try { runCustom(ctx, t) } catch (e: Exception) { null }
+        if (custom != null) return custom
         return try {
             when {
                 "zapomnij wszystko" in t -> { ctx.getSharedPreferences("j", 0).edit().remove("rules").remove("greet").apply(); "Wszystko zapomniałem." }
@@ -57,67 +60,6 @@ object Commands {
                     if (r.isBlank()) "Co mam zapamiętać?" else { val sp = ctx.getSharedPreferences("j", 0); sp.edit().putString("rules", ((sp.getString("rules", "") ?: "") + "\n" + r).trim()).apply(); "Zapamiętałem." }
                 }
                 "latark" in t -> torch(ctx, !("wyłącz" in t || "wylacz" in t || "zgaś" in t))
-                "aparat" in t || "zdjęci" in t -> camera(ctx)
+                "aparat" in t || "zdjęci" in t -> camera(ctx) + (if ("zdjęci" in t) " Żeby zrobić zdjęcie głosem, włącz w aparacie wyzwalanie głosowe i powiedz „cheese”." else "")
                 "zablok" in t || "wyłącz telefon" in t || "ekran blokady" in t -> lock()
                 "pogod" in t -> weather()
-                else -> claude(ctx, raw)
-            }
-        } catch (e: Exception) { "Nie udało się wykonać polecenia." }
-    }
-
-    private fun torch(ctx: Context, on: Boolean): String {
-        val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-        val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
-            ?: return "Ten telefon nie ma latarki."
-        cm.setTorchMode(id, on)
-        return if (on) "Latarka włączona." else "Latarka wyłączona."
-    }
-
-    private fun camera(ctx: Context): String {
-        ctx.startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        return "Uruchamiam aparat."
-    }
-
-    private fun lock(): String {
-        val s = LockService.inst ?: return "Włącz usługę dostępności Jarvis w ustawieniach, żebym mógł blokować telefon."
-        s.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
-        return "Blokuję telefon."
-    }
-
-    private fun weather(): String {
-        val c = URL("https://wttr.in/?format=%C,+%t,+wiatr+%w&lang=pl").openConnection() as HttpURLConnection
-        c.setRequestProperty("User-Agent", "curl/8"); c.connectTimeout = 8000; c.readTimeout = 8000
-        return "Pogoda: " + c.inputStream.bufferedReader().readText().trim()
-    }
-
-    private val MODELS = listOf("gemini-flash-latest", "gemini-3.6-flash", "gemini-3.5-flash-lite")
-
-    private fun claude(ctx: Context, q: String): String {
-        val key = ctx.getSharedPreferences("j", 0).getString("key", "") ?: ""
-        if (key.isBlank()) return "Żeby ze mną rozmawiać, wklej klucz API Gemini w ustawieniach."
-        val rules = (ctx.getSharedPreferences("j", 0).getString("rules", "") ?: "").replace("\n", "; ")
-        val sys = "Jesteś Jarvisem, osobistym asystentem w stylu Jarvisa z Avengersów. Odpowiadaj po polsku, krótko (1-3 zdania), bez markdownu." + (if (rules.isBlank()) "" else " Zasady od użytkownika, stosuj je zawsze: $rules")
-        val body = JSONObject()
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
-            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", q)))))
-            .put("generationConfig", JSONObject().put("maxOutputTokens", 1000))
-        var code = 0
-        var txt = ""
-        for (m in MODELS) {
-            val c = URL("https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent").openConnection() as HttpURLConnection
-            c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 40000
-            c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("x-goog-api-key", key.trim())
-            c.outputStream.use { it.write(body.toString().toByteArray()) }
-            code = c.responseCode
-            txt = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().readText()
-            if (code != 404) break
-        }
-        if (code == 400 || code == 401 || code == 403) return "Klucz API jest niepoprawny ($code). Sprawdź go w ustawieniach."
-        if (code == 429) return "Przekroczony darmowy limit Gemini. Odczekaj chwilę i spróbuj ponownie."
-        if (code !in 200..299) return "Błąd połączenia z AI ($code)."
-        val parts = JSONObject(txt).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
-        val sb = StringBuilder()
-        for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text"))
-        return sb.toString().trim()
-    }
-}
