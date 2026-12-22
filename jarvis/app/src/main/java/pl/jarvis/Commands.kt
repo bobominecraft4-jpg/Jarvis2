@@ -63,3 +63,113 @@ object Commands {
                 "aparat" in t || "zdjęci" in t -> camera(ctx) + (if ("zdjęci" in t) " Żeby zrobić zdjęcie głosem, włącz w aparacie wyzwalanie głosowe i powiedz „cheese”." else "")
                 "zablok" in t || "wyłącz telefon" in t || "ekran blokady" in t -> lock()
                 "pogod" in t -> weather()
+                "youtube" in t || "you tube" in t -> {
+                    val q = (Regex("you ?tube[a-z]*", RegexOption.IGNORE_CASE).split(raw, 2).getOrNull(1) ?: "").trim().trim(',', '.', ' ')
+                    if (q.isBlank()) openApp(ctx, "youtube") else youtube(ctx, q)
+                }
+                t.startsWith("otwórz ") || t.startsWith("otworz ") || t.startsWith("uruchom ") -> openApp(ctx, t.substringAfter(" "))
+                else -> claude(ctx, raw)
+            }
+        } catch (e: Exception) { "Nie udało się wykonać polecenia." }
+    }
+
+    private fun torch(ctx: Context, on: Boolean): String {
+        val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
+            ?: return "Ten telefon nie ma latarki."
+        cm.setTorchMode(id, on)
+        return if (on) "Latarka włączona." else "Latarka wyłączona."
+    }
+
+    private fun camera(ctx: Context): String {
+        ctx.startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return "Uruchamiam aparat."
+    }
+
+    private fun lock(): String {
+        val s = LockService.inst ?: return "Włącz usługę dostępności Jarvis w ustawieniach, żebym mógł blokować telefon."
+        s.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
+        return "Blokuję telefon."
+    }
+
+    private fun weather(): String {
+        val c = URL("https://wttr.in/?format=%C,+%t,+wiatr+%w&lang=pl").openConnection() as HttpURLConnection
+        c.setRequestProperty("User-Agent", "curl/8"); c.connectTimeout = 8000; c.readTimeout = 8000
+        return "Pogoda: " + c.inputStream.bufferedReader().readText().trim()
+    }
+
+    private val MODELS = listOf("gemini-flash-latest", "gemini-3.6-flash", "gemini-3.5-flash-lite")
+
+    private fun claude(ctx: Context, q: String): String {
+        val key = ctx.getSharedPreferences("j", 0).getString("key", "") ?: ""
+        if (key.isBlank()) return "Żeby ze mną rozmawiać, wklej klucz API Gemini w ustawieniach."
+        val rules = (ctx.getSharedPreferences("j", 0).getString("rules", "") ?: "").replace("\n", "; ")
+        val sys = "Jesteś Jarvisem, osobistym asystentem w stylu Jarvisa z Avengersów. Odpowiadaj po polsku, krótko (1-3 zdania), bez markdownu." + (if (rules.isBlank()) "" else " Zasady od użytkownika, stosuj je zawsze: $rules")
+        val body = JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", q)))))
+            .put("generationConfig", JSONObject().put("maxOutputTokens", 1000))
+        var code = 0
+        var txt = ""
+        for (m in MODELS + MODELS) {
+            val c = URL("https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent").openConnection() as HttpURLConnection
+            c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 40000
+            c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("x-goog-api-key", key.trim())
+            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            code = c.responseCode
+            txt = (if (code in 200..299) c.inputStream else c.errorStream).bufferedReader().readText()
+            if (code != 404 && code != 503 && code != 500) break
+            if (code != 404) Thread.sleep(800)
+        }
+        if (code == 400 || code == 401 || code == 403) return "Klucz API jest niepoprawny ($code). Sprawdź go w ustawieniach."
+        if (code == 429) return "Przekroczony darmowy limit Gemini. Odczekaj chwilę i spróbuj ponownie."
+        if (code == 503 || code == 500) return "Serwery Google są teraz przeciążone. Spróbuj za chwilę."
+        if (code !in 200..299) return "Błąd połączenia z AI ($code)."
+        val parts = JSONObject(txt).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+        val sb = StringBuilder()
+        for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text"))
+        return sb.toString().trim()
+    }
+
+    private fun cmds(ctx: Context) = JSONArray(ctx.getSharedPreferences("j", 0).getString("cmds", "[]"))
+    private fun saveCmds(ctx: Context, a: JSONArray) { ctx.getSharedPreferences("j", 0).edit().putString("cmds", a.toString()).apply() }
+    fun cmdList(ctx: Context): String = cmds(ctx).toString()
+    fun addCmd(ctx: Context, phrase: String, type: String, value: String) {
+        if (phrase.isBlank()) return
+        saveCmds(ctx, cmds(ctx).put(JSONObject().put("p", phrase.lowercase().trim()).put("t", type).put("v", value.trim())))
+    }
+    fun delCmd(ctx: Context, i: Int) {
+        val a = cmds(ctx); val n = JSONArray()
+        for (k in 0 until a.length()) if (k != i) n.put(a.get(k))
+        saveCmds(ctx, n)
+    }
+    private fun runCustom(ctx: Context, t: String): String? {
+        val a = cmds(ctx)
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            val p = o.getString("p")
+            if (p.isNotBlank() && p in t) {
+                val v = o.getString("v")
+                return when (o.getString("t")) { "app" -> openApp(ctx, v); "link" -> openLink(ctx, v); "yt" -> youtube(ctx, v); else -> v }
+            }
+        }
+        return null
+    }
+    private fun openApp(ctx: Context, name: String): String {
+        val pm = ctx.packageManager; val n = name.lowercase().trim()
+        val app = pm.getInstalledApplications(0).firstOrNull { pm.getLaunchIntentForPackage(it.packageName) != null && pm.getApplicationLabel(it).toString().lowercase().contains(n) }
+            ?: return "Nie znalazłem aplikacji $name."
+        ctx.startActivity(pm.getLaunchIntentForPackage(app.packageName)!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return "Otwieram ${pm.getApplicationLabel(app)}."
+    }
+    private fun openLink(ctx: Context, u: String): String {
+        val url = if (u.startsWith("http")) u else "https://$u"
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return "Otwieram."
+    }
+    private fun youtube(ctx: Context, q: String): String {
+        try { ctx.startActivity(Intent(Intent.ACTION_SEARCH).setPackage("com.google.android.youtube").putExtra("query", q).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        catch (e: Exception) { openLink(ctx, "https://www.youtube.com/results?search_query=" + Uri.encode(q)) }
+        return "Szukam na YouTube: $q."
+    }
+}
